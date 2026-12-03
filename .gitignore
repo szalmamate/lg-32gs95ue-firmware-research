@@ -1,0 +1,11 @@
+# Proprietary firmware images, DLLs, executables, and archives (never commit)
+*.bin
+*.dll
+*.exe
+*.zip
+*.log
+
+# Reverse-engineering projects & Python build caches
+ghidra_proj/
+__pycache__/
+*.pyc
