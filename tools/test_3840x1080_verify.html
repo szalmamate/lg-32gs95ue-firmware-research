@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>LG 32GS95UE — 3840x1080 @ 480 Hz 1:1 Optical & Frame-Skip Verifier</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: #000; color: #fff;
+    font-family: Consolas, monospace;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+  }
+  #hud {
+    position: fixed; top: 8px; right: 14px; z-index: 10;
+    background: rgba(10, 14, 22, 0.88);
+    border: 1px solid #00e5ff;
+    padding: 8px 12px; border-radius: 6px;
+    font-size: 13px; line-height: 1.45;
+    pointer-events: auto;
+  }
+  #hud button {
+    background: #1b2838; color: #00e5ff; border: 1px solid #00e5ff;
+    padding: 4px 10px; margin-right: 6px; margin-top: 6px;
+    cursor: pointer; font-family: inherit; font-size: 12px;
+  }
+  #hud button:hover { background: #00e5ff; color: #000; }
+  .ok { color: #00ff88; font-weight: bold; }
+  .warn { color: #ff5555; font-weight: bold; }
+</style>
+</head>
+<body>
+<canvas id="c" width="3840" height="1080"></canvas>
+<div id="hud">
+  <div id="status">Checking pixel lock...</div>
+  <div id="fps">Measured rAF: -- Hz (-- ms)</div>
+  <div>
+    <button onclick="toggleMode()">Space: Optical / 480Hz Frame-Skip</button>
+    <button onclick="goFullscreen()">F11: Fullscreen</button>
+    <button onclick="toggleHud()">H: Hide HUD</button>
+  </div>
+</div>
+
+<script>
+const W = 3840, H = 1080;
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d', { alpha: false });
+const statusEl = document.getElementById('status');
+const fpsEl = document.getElementById('fps');
+const hudEl = document.getElementById('hud');
+
+let mode = 'optical'; // 'optical' or 'frameskip'
+let opticalImageData = null;
+let frameIdx = 0;
+let lastTs = performance.now();
+let dtSamples = [];
+
+function buildOpticalPattern() {
+  const imgData = ctx.createImageData(W, H);
+  const d = imgData.data;
+
+  function setPx(x, y, r, g, b) {
+    const i = (y * W + x) * 4;
+    d[i] = r; d[i+1] = g; d[i+2] = b; d[i+3] = 255;
+  }
+  function fillRect(x0, y0, x1, y1, r, g, b) {
+    for (let y = y0; y < y1; y++) {
+      let idx = (y * W + x0) * 4;
+      for (let x = x0; x < x1; x++) {
+        d[idx++] = r; d[idx++] = g; d[idx++] = b; d[idx++] = 255;
+      }
+    }
+  }
+
+  // Background
+  fillRect(0, 0, W, H, 14, 16, 20);
+
+  // 1-px cyan outer border
+  for (let x = 0; x < W; x++) { setPx(x, 0, 0, 255, 255); setPx(x, H-1, 0, 255, 255); }
+  for (let y = 0; y < H; y++) { setPx(0, y, 0, 255, 255); setPx(W-1, y, 0, 255, 255); }
+
+  const panels = [
+    [40, 88, 1240, 540], [1320, 88, 2520, 540], [2600, 88, 3800, 540],
+    [40, 566, 1240, 1044], [1320, 566, 2520, 1044], [2600, 566, 3800, 1044]
+  ];
+  for (const [x0, y0, x1, y1] of panels) {
+    fillRect(x0, y0, x1, y1, 24, 28, 36);
+    for (let x = x0; x < x1; x++) { setPx(x, y0, 90, 110, 140); setPx(x, y1-1, 90, 110, 140); }
+    for (let y = y0; y < y1; y++) { setPx(x0, y, 90, 110, 140); setPx(x1-1, y, 90, 110, 140); }
+  }
+
+  // Panel A: 1-px vertical B/W + 2-px ref
+  for (let y = 144; y < 332; y++) {
+    let idx = (y * W + 56) * 4;
+    for (let x = 56; x < 1224; x++) {
+      const v = (x & 1) === 0 ? 255 : 0;
+      d[idx++] = v; d[idx++] = v; d[idx++] = v; d[idx++] = 255;
+    }
+  }
+  for (let y = 372; y < 524; y++) {
+    let idx = (y * W + 56) * 4;
+    for (let x = 56; x < 624; x++) {
+      const v = (x & 1) === 0 ? 255 : 0;
+      d[idx++] = v; d[idx++] = v; d[idx++] = v; d[idx++] = 255;
+    }
+    idx = (y * W + 656) * 4;
+    for (let x = 656; x < 1224; x++) {
+      const v = ((x >> 1) & 1) === 0 ? 255 : 0;
+      d[idx++] = v; d[idx++] = v; d[idx++] = v; d[idx++] = 255;
+    }
+  }
+
+  // Panel B: 1-px R/B + G/M + 2-px R/B ref
+  for (let y = 144; y < 326; y++) {
+    let idx = (y * W + 1336) * 4;
+    for (let x = 1336; x < 2504; x++) {
+      const e = (x & 1) === 0;
+      d[idx++] = e ? 255 : 0; d[idx++] = 0; d[idx++] = e ? 0 : 255; d[idx++] = 255;
+    }
+  }
+  for (let y = 366; y < 524; y++) {
+    let idx = (y * W + 1336) * 4;
+    for (let x = 1336; x < 1904; x++) {
+      const e = (x & 1) === 0;
+      d[idx++] = e ? 0 : 255; d[idx++] = e ? 255 : 0; d[idx++] = e ? 0 : 255; d[idx++] = 255;
+    }
+    idx = (y * W + 1936) * 4;
+    for (let x = 1936; x < 2504; x++) {
+      const e = ((x >> 1) & 1) === 0;
+      d[idx++] = e ? 255 : 0; d[idx++] = 0; d[idx++] = e ? 0 : 255; d[idx++] = 255;
+    }
+  }
+
+  // Panel C: 4-phase 1-px staircase (x % 12 == 0,1,2,3)
+  fillRect(2616, 144, 3784, 524, 0, 0, 0);
+  const bands = [
+    [150, 234, 0, 255, 255, 255],
+    [244, 328, 1, 0, 255, 255],
+    [338, 422, 2, 255, 255, 0],
+    [432, 516, 3, 0, 255, 80]
+  ];
+  for (const [y0, y1, ph, r, g, b] of bands) {
+    for (let y = y0; y < y1; y++) {
+      for (let x = 2808 + ph; x < 3768; x += 12) setPx(x, y, r, g, b);
+    }
+  }
+
+  // Panel D: 1-px horiz rows (L) & 1x1 checkerboard (R)
+  for (let y = 624; y < 1026; y++) {
+    const rv = (y & 1) === 0 ? 255 : 0;
+    let idx = (y * W + 56) * 4;
+    for (let x = 56; x < 624; x++) {
+      d[idx++] = rv; d[idx++] = rv; d[idx++] = rv; d[idx++] = 255;
+    }
+    idx = (y * W + 656) * 4;
+    for (let x = 656; x < 1224; x++) {
+      const cv = ((x + y) & 1) === 0 ? 255 : 0;
+      d[idx++] = cv; d[idx++] = cv; d[idx++] = cv; d[idx++] = 255;
+    }
+  }
+
+  // Panel E background + square aspect grid
+  fillRect(1336, 624, 2504, 1026, 8, 10, 14);
+  for (let y = 624; y < 1026; y++) {
+    for (let x = 1336; x < 2504; x += 64) setPx(x, y, 30, 36, 48);
+    if ((y - 624) % 32 === 0) {
+      for (let x = 1336; x < 2504; x++) setPx(x, y, 30, 36, 48);
+    }
+  }
+
+  // Panel F grayscale ramp
+  for (let y = 956; y < 1026; y++) {
+    for (let x = 2624; x < 3776; x++) {
+      const v = Math.floor(((x - 2624) * 255) / (3776 - 2624));
+      setPx(x, y, v, v, v);
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+
+  // Overlay crisp 2x-wide labels & Panel E concentric 2:1 circles
+  function drawText2x(text, x, y, size, color, align='left') {
+    ctx.save();
+    ctx.scale(2, 1);
+    ctx.font = `bold ${size}px Consolas, monospace`;
+    ctx.fillStyle = color;
+    ctx.textAlign = align;
+    ctx.fillText(text, x / 2, y);
+    ctx.restore();
+  }
+
+  // Concentric 2:1 circles in Panel E (appear perfectly round on 16:9 glass)
+  const cx = 1680, cy = 825;
+  for (const [rx, ry, col] of [[310,155,'#fff'],[210,105,'#00e6ff'],[110,55,'#ffdc00'],[30,15,'#00ff64']]) {
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  drawText2x("LG 32GS95UE — 3840x1080 @ 480Hz LIVE 1:1 VERIFIER", W/2, 42, 22, "#ffffff", "center");
+  drawText2x("A: 1-PX VERT B/W (3840-COL) vs 2-PX REF", 60, 126, 17, "#ffffff");
+  drawText2x("1-PX (3840)", 56, 362, 14, "#00ffb4");
+  drawText2x("2-PX REF (1920)", 656, 362, 14, "#ffc864");
+  drawText2x("B: 1-PX VERT CHROMA (RGB 4:4:4)", 1340, 126, 17, "#ffffff");
+  drawText2x("1-PX GREEN/MAGENTA", 1336, 356, 14, "#96ff96");
+  drawText2x("2-PX RED/BLUE REF", 1936, 356, 14, "#ffb4b4");
+  drawText2x("C: 4-PHASE 1-PX STAIRCASE (ALL 4 MUST APPEAR)", 2620, 126, 17, "#ffffff");
+  drawText2x("x%12=0", 2628, 198, 15, "#ffffff");
+  drawText2x("x%12=1", 2628, 292, 15, "#00ffff");
+  drawText2x("x%12=2", 2628, 386, 15, "#ffff00");
+  drawText2x("x%12=3", 2628, 480, 15, "#00ff50");
+  drawText2x("D: 1-PX HORIZ ROWS (L) & 1x1 CHECKER (R)", 60, 604, 17, "#ffffff");
+  drawText2x("E: 2:1 ASPECT CIRCLES (MUST LOOK ROUND)", 1340, 604, 17, "#ffffff");
+  drawText2x("F: CHECKLIST & LIVE 480 Hz INFO", 2620, 604, 17, "#ffffff");
+
+  drawText2x("1. Press F11 for Fullscreen (confirm GREEN 1:1 LOCK in HUD)", 2624, 660, 14, "#00ffaa");
+  drawText2x("2. Panel A top = crisp 1-px vertical stripes (not flat gray)", 2624, 704, 14, "#e0e8f5");
+  drawText2x("3. Panel B top = distinct Red/Blue stripes (not solid purple)", 2624, 748, 14, "#e0e8f5");
+  drawText2x("4. Panel C = 4-step staircase (all 4 colors shift 1 col/band)", 2624, 792, 14, "#e0e8f5");
+  drawText2x("5. Press SPACE for built-in 480 Hz Frame-Skipping camera test!", 2624, 836, 14, "#ffff66");
+  drawText2x("6. Press H to hide top-right HUD for clean macro photos", 2624, 880, 14, "#a0c0e0");
+
+  opticalImageData = ctx.getImageData(0, 0, W, H);
+}
+
+function drawFrameSkip(idx) {
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+
+  const cols = 12, rows = 4; // 48 boxes -> at 480 Hz, 1/30s photo captures ~16 contiguous white boxes!
+  const boxW = 260, boxH = 160, gapX = 36, gapY = 36;
+  const startX = Math.floor((W - (cols * boxW + (cols - 1) * gapX)) / 2);
+  const startY = 180;
+  const active = idx % (cols * rows);
+
+  ctx.save();
+  ctx.scale(2, 1);
+  ctx.font = 'bold 22px Consolas, monospace';
+  ctx.fillStyle = '#00e5ff';
+  ctx.textAlign = 'center';
+  ctx.fillText('480 Hz FRAME-SKIPPING TEST — PHOTOGRAPH WITH 1/30s–1/60s SHUTTER', W / 4, 80);
+  ctx.font = 'bold 16px Consolas, monospace';
+  ctx.fillStyle = '#cccccc';
+  ctx.fillText('NO GAPS BETWEEN LIT SQUARES = TRUE 480 UNIQUE FRAMES/SEC (SPACE = OPTICAL TEST)', W / 4, 120);
+  ctx.restore();
+
+  for (let i = 0; i < cols * rows; i++) {
+    const r = Math.floor(i / cols);
+    const c = i % cols;
+    const x = startX + c * (boxW + gapX);
+    const y = startY + r * (boxH + gapY);
+    if (i === active) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(x, y, boxW, boxH);
+      ctx.save();
+      ctx.scale(2, 1);
+      ctx.font = 'bold 32px Consolas, monospace';
+      ctx.fillStyle = '#000000';
+      ctx.textAlign = 'center';
+      ctx.fillText(String(i + 1), (x + boxW / 2) / 2, y + 95);
+      ctx.restore();
+    } else {
+      ctx.strokeStyle = '#334455';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x, y, boxW, boxH);
+      ctx.save();
+      ctx.scale(2, 1);
+      ctx.font = 'bold 20px Consolas, monospace';
+      ctx.fillStyle = '#445566';
+      ctx.textAlign = 'center';
+      ctx.fillText(String(i + 1), (x + boxW / 2) / 2, y + 88);
+      ctx.restore();
+    }
+  }
+}
+
+function updateStatus() {
+  const dpr = window.devicePixelRatio || 1;
+  const physW = Math.round(window.innerWidth * dpr);
+  const physH = Math.round(window.innerHeight * dpr);
+  const locked = (physW === 3840 && physH === 1080);
+  statusEl.innerHTML =
+    `Viewport: ${window.innerWidth}x${window.innerHeight} @ DPR ${dpr.toFixed(3)} -> ` +
+    `<span class="${locked ? 'ok' : 'warn'}">${physW}x${physH} ${locked ? '1:1 PIXEL LOCKED!' : '(PRESS F11 + CTRL+0!)'}</span>`;
+}
+
+function loop(ts) {
+  const dt = ts - lastTs;
+  lastTs = ts;
+  if (dt > 0.2 && dt < 200) {
+    dtSamples.push(dt);
+    if (dtSamples.length > 120) dtSamples.shift();
+  }
+  if ((frameIdx & 31) === 0 && dtSamples.length > 10) {
+    const avg = dtSamples.reduce((a, b) => a + b, 0) / dtSamples.length;
+    const hz = 1000 / avg;
+    fpsEl.textContent = `Measured rAF: ${hz.toFixed(1)} Hz (${avg.toFixed(2)} ms/frame)`;
+    updateStatus();
+  }
+  if (mode === 'frameskip') {
+    drawFrameSkip(frameIdx);
+  }
+  frameIdx++;
+  requestAnimationFrame(loop);
+}
+
+function toggleMode() {
+  mode = (mode === 'optical') ? 'frameskip' : 'optical';
+  if (mode === 'optical' && opticalImageData) {
+    ctx.putImageData(opticalImageData, 0, 0);
+  }
+}
+function toggleHud() {
+  hudEl.style.display = (hudEl.style.display === 'none') ? 'block' : 'none';
+}
+function goFullscreen() {
+  if (!document.fullscreenElement) document.documentElement.requestFullscreen();
+  else document.exitFullscreen();
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Space') { e.preventDefault(); toggleMode(); }
+  else if (e.key === 'h' || e.key === 'H') toggleHud();
+});
+window.addEventListener('resize', updateStatus);
+
+buildOpticalPattern();
+updateStatus();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
